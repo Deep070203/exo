@@ -17,6 +17,7 @@ from exo.shared.types.events import (
     NodeDownloadProgress,
     NodeGatheredInfo,
     NodeTimedOut,
+    RemotePrefillReady,
     RunnerStatusUpdated,
     TaskAcknowledged,
     TaskCreated,
@@ -36,7 +37,7 @@ from exo.shared.types.profiling import (
     NodeThunderboltInfo,
     ThunderboltBridgeStatus,
 )
-from exo.shared.types.state import State
+from exo.shared.types.state import RemotePrefillEndpoint, State
 from exo.shared.types.tasks import Task, TaskId, TaskStatus
 from exo.shared.types.topology import Connection, RDMAConnection
 from exo.shared.types.worker.downloads import DownloadProgress
@@ -95,6 +96,8 @@ def event_apply(event: Event, state: State) -> State:
             return apply_topology_edge_created(event, state)
         case TopologyEdgeDeleted():
             return apply_topology_edge_deleted(event, state)
+        case RemotePrefillReady():
+            return apply_remote_prefill_ready(event, state)
 
 
 def apply(state: State, event: IndexedEvent) -> State:
@@ -388,3 +391,13 @@ def apply_topology_edge_deleted(event: TopologyEdgeDeleted, state: State) -> Sta
     topology.remove_connection(event.conn)
     # TODO: Clean up removing the reverse connection
     return state.model_copy(update={"topology": topology})
+
+
+def apply_remote_prefill_ready(event: RemotePrefillReady, state: State) -> State:
+    endpoints = dict(state.remote_prefill_endpoints)
+    endpoints[event.task_id] = RemotePrefillEndpoint(
+        endpoint=event.endpoint,
+        request_id=event.request_id,
+        num_tokens=event.num_tokens,
+    )
+    return state.model_copy(update={"remote_prefill_endpoints": endpoints})

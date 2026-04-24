@@ -24,6 +24,12 @@ from exo.shared.types.worker.runners import RunnerId, RunnerStatus
 from exo.utils.pydantic_ext import FrozenModel
 
 
+class RemotePrefillEndpoint(FrozenModel):
+    endpoint: str
+    request_id: str
+    num_tokens: int
+
+
 class State(FrozenModel):
     """Global system state.
 
@@ -60,6 +66,8 @@ class State(FrozenModel):
 
     # Detected cycles where all nodes have Thunderbolt bridge enabled (>2 nodes)
     thunderbolt_bridge_cycles: Sequence[Sequence[NodeId]] = []
+
+    remote_prefill_endpoints: Mapping[TaskId, RemotePrefillEndpoint] = {}
 
     @field_serializer("topology", mode="plain")
     def _encode_topology(self, value: Topology) -> TopologySnapshot:

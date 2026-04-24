@@ -10,7 +10,7 @@ from mlx_lm.generate import (
 from mlx_lm.generate import (
     generation_stream,
 )
-from mlx_lm.models.cache import RotatingKVCache
+from mlx_lm.models.cache import ArraysCache, KVCache, RotatingKVCache
 from mlx_lm.sample_utils import make_logits_processors, make_sampler
 from mlx_lm.tokenizer_utils import StreamingDetokenizer, TokenizerWrapper
 
@@ -22,6 +22,7 @@ from exo.api.types import (
     TopLogprobItem,
     Usage,
 )
+from exo.disaggregated.client import PrefillRequest, remote_prefill_into_mlx
 from exo.shared.types.memory import Memory
 from exo.shared.types.mlx import KVCacheType, Model
 from exo.shared.types.text_generation import TextGenerationTaskParams
@@ -199,17 +200,69 @@ class ExoBatchGenerator:
             if vision is not None
             else contextlib.nullcontext()
         )
-        with vision_ctx:
-            _prefill_tps, _prefill_tokens, cache_snapshots = prefill(
-                self.model,
-                self.tokenizer,
-                sampler,
-                prompt_tokens[:-1],
-                cache,
-                self.group,
-                on_prefill_progress,
-                distributed_prompt_progress_callback,
-            )
+        _prefill_tps: float = 0.0
+        _prefill_tokens: int = 0
+        cache_snapshots: list[CacheSnapshot] = []
+        used_remote_prefill = False
+        if (
+            task_params.remote_prefill_endpoint is not None
+            and task_params.remote_prefill_request_id is not None
+        ):
+            try:
+                t0 = time.perf_counter()
+                existing = (
+                    cast(
+                        list[KVCache | RotatingKVCache | ArraysCache],
+                        list(cache),
+                    )
+                    if prefix_hit_length > 0
+                    else None
+                )
+                remote_caches, remote_offset = remote_prefill_into_mlx(
+                    endpoint=task_params.remote_prefill_endpoint,
+                    request=PrefillRequest(
+                        model_id=str(task_params.model),
+                        token_ids=cast(list[int], all_prompt_tokens.tolist()),
+                        start_pos=prefix_hit_length,
+                        request_id=task_params.remote_prefill_request_id,
+                    ),
+                    mlx_model=self.model,
+                    on_prefill_progress=on_prefill_progress,
+                    existing_cache=existing,
+                )
+                cache = cast(KVCacheType, remote_caches)
+                _prefill_tokens = remote_offset - prefix_hit_length
+                _prefill_tps = (
+                    _prefill_tokens / max(time.perf_counter() - t0, 0.001)
+                )
+                used_remote_prefill = True
+                logger.info(
+                    f"Remote prefill OK: {_prefill_tokens} tokens at "
+                    f"{_prefill_tps:.0f} tok/s from "
+                    f"{task_params.remote_prefill_endpoint}"
+                )
+            except Exception:
+                logger.opt(exception=True).warning(
+                    "Remote prefill failed, falling back to local prefill"
+                )
+                cache = make_kv_cache(self.model)
+                prompt_tokens = all_prompt_tokens
+                prefix_hit_length = 0
+                matched_index = None
+                is_exact_hit = False
+
+        if not used_remote_prefill:
+            with vision_ctx:
+                _prefill_tps, _prefill_tokens, cache_snapshots = prefill(
+                    self.model,
+                    self.tokenizer,
+                    sampler,
+                    prompt_tokens[:-1],
+                    cache,
+                    self.group,
+                    on_prefill_progress,
+                    distributed_prompt_progress_callback,
+                )
 
         prefix_cache_hit: Literal["none", "partial", "exact"] = "none"
         if matched_index is not None and prefix_hit_length > 0:

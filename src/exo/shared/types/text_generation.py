@@ -115,6 +115,11 @@ class TextGenerationTaskParams(BaseModel, frozen=True):
     images: list[Base64Image] = Field(default_factory=list)
     image_hashes: dict[int, Base64ImageHash] = Field(default_factory=dict)
 
+    remote_prefill_task_id: str | None = None
+    remote_prefill_endpoint: str | None = None
+    remote_prefill_request_id: str | None = None
+    prefill_at_instance_id: str | None = None
+
     def with_card_sampling_defaults(self) -> "TextGenerationTaskParams":
         from exo.shared.models.model_cards import get_card
 

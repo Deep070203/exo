@@ -4,6 +4,7 @@ from collections.abc import Mapping, Sequence
 
 from exo.shared.types.chunks import InputImageChunk
 from exo.shared.types.common import CommandId, ModelId, NodeId
+from exo.shared.types.state import RemotePrefillEndpoint
 from exo.shared.types.tasks import (
     CancelTask,
     ConnectToGroup,
@@ -12,6 +13,7 @@ from exo.shared.types.tasks import (
     ImageEdits,
     ImageGeneration,
     LoadModel,
+    RemotePrefill,
     Shutdown,
     StartWarmup,
     Task,
@@ -56,6 +58,7 @@ def plan(
     image_cache: Mapping[Base64ImageHash, Base64Image],
     instance_backoff: KeyedBackoff[InstanceId],
     download_backoff: KeyedBackoff[ModelId],
+    remote_prefill_endpoints: Mapping[TaskId, RemotePrefillEndpoint] = {},
 ) -> Task | None:
     # Python short circuiting OR logic should evaluate these sequentially.
     return (
@@ -68,7 +71,14 @@ def plan(
         or _init_distributed_backend(runners, all_runners)
         or _load_model(runners, all_runners, global_download_status)
         or _ready_to_warmup(runners, all_runners)
-        or _pending_tasks(runners, tasks, all_runners, input_chunk_buffer, image_cache)
+        or _pending_tasks(
+            runners,
+            tasks,
+            all_runners,
+            input_chunk_buffer,
+            image_cache,
+            remote_prefill_endpoints,
+        )
     )
 
 
@@ -303,11 +313,12 @@ def _pending_tasks(
     all_runners: Mapping[RunnerId, RunnerStatus],
     input_chunk_buffer: Mapping[CommandId, Mapping[int, InputImageChunk]],
     image_cache: Mapping[Base64ImageHash, Base64Image],
+    remote_prefill_endpoints: Mapping[TaskId, RemotePrefillEndpoint] = {},
 ) -> Task | None:
     for task in tasks.values():
         # for now, just forward chat completions
         # TODO(ciaran): do this better!
-        if not isinstance(task, (TextGeneration, ImageGeneration, ImageEdits)):
+        if not isinstance(task, (TextGeneration, ImageGeneration, ImageEdits, RemotePrefill)):
             continue
         if task.task_status not in (TaskStatus.Pending, TaskStatus.Running):
             continue
@@ -325,6 +336,14 @@ def _pending_tasks(
             )
         ):
             continue  # Wait for all images to be assembled into the cache
+
+        if (
+            isinstance(task, TextGeneration)
+            and task.task_params.remote_prefill_task_id is not None
+        ):
+            paired = TaskId(task.task_params.remote_prefill_task_id)
+            if paired not in remote_prefill_endpoints:
+                continue
 
         for runner in runners.values():
             if task.instance_id != runner.bound_instance.instance.instance_id:

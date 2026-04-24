@@ -43,6 +43,7 @@ from exo.shared.types.tasks import (
     LoadModel,
     Shutdown,
     Task,
+    TaskId,
     TaskStatus,
     TextGeneration,
 )
@@ -193,6 +194,7 @@ class Worker:
                 self.image_cache,
                 self._instance_backoff,
                 self._download_backoff,
+                self.state.remote_prefill_endpoints,
             )
             if task is None:
                 continue
@@ -327,6 +329,32 @@ class Worker:
                     if cmd_id in self.input_chunk_counts:
                         del self.input_chunk_counts[cmd_id]
                     await self._start_runner_task(modified_task)
+
+                case TextGeneration() if (
+                    task.task_params.remote_prefill_task_id is not None
+                    and task.task_params.remote_prefill_endpoint is None
+                ):
+                    paired = TaskId(task.task_params.remote_prefill_task_id)
+                    ep = self.state.remote_prefill_endpoints.get(paired)
+                    if ep is None:
+                        await self.event_sender.send(
+                            TaskStatusUpdated(
+                                task_id=task.task_id,
+                                task_status=TaskStatus.Pending,
+                            )
+                        )
+                        continue
+                    resolved = task.model_copy(
+                        update={
+                            "task_params": task.task_params.model_copy(
+                                update={
+                                    "remote_prefill_endpoint": ep.endpoint,
+                                    "remote_prefill_request_id": ep.request_id,
+                                }
+                            )
+                        }
+                    )
+                    await self._start_runner_task(resolved)
 
                 case TextGeneration() if task.task_params.image_hashes:
                     cmd_id = task.command_id
